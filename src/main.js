@@ -248,16 +248,28 @@ function pushState() {
   if (!ui || ui.webContents.isDestroyed()) return;
   const t = activeTab();
   ui.webContents.send('state', {
-    tabs: tabs.map(x => ({ id: x.id, title: x.title || x.url || tr('New tab'), url: x.url, active: x.id === activeId, loading: x.loading })),
+    tabs: tabs.map(x => ({ id: x.id, title: x.title || x.url || tr('New tab'), url: x.url, active: x.id === activeId, loading: x.loading, favicon: x.favicon })),
     act: actEnabled,
     bookmarked: !!t && isBookmarked(t.url),
     bookmarks: settings.bookmarks,
     bookmarksBar: barShown(),
     engine,
-    engines: Object.entries(ENGINES).map(([id, e]) => ({ id, name: e.name })),
+    engines: Object.entries(ENGINES).map(([id, e]) => ({ id, name: e.name, home: e.home })),
     canBack: !!t && t.view.webContents.navigationHistory.canGoBack(),
     canForward: !!t && t.view.webContents.navigationHistory.canGoForward(),
   });
+}
+
+// Moves a tab so it lands before the tab that currently sits at `index` (tabs.length = at the end).
+function moveTab(id, index) {
+  const from = tabs.findIndex(x => x.id === id);
+  if (from < 0 || !Number.isInteger(index)) return;
+  const to = Math.max(0, Math.min(index, tabs.length));
+  const dest = to > from ? to - 1 : to;
+  if (dest === from) return;
+  const [t] = tabs.splice(from, 1);
+  tabs.splice(dest, 0, t);
+  pushState();
 }
 
 function layout() {
@@ -291,6 +303,8 @@ function findText(text, opts = {}) {
   w.findInPage(text, { forward: opts.forward !== false, findNext: !!opts.findNext, matchCase: !!opts.matchCase });
 }
 
+const originOf = u => { try { return new URL(u).origin; } catch { return ''; } };
+
 function newTab(url = 'about:blank') {
   const view = new WebContentsView({ webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true, preload: path.join(__dirname, 'page-preload.js') } });
   const t = { id: nextId++, view, title: '', url, loading: false, logs: [] };
@@ -298,7 +312,8 @@ function newTab(url = 'about:blank') {
   tabs.push(t);
   win.contentView.addChildView(view);
   w.on('page-title-updated', (_e, title) => { t.title = title; pushState(); });
-  w.on('did-navigate', (_e, u) => { t.url = u; t.secrets = false; pushState(); });
+  w.on('page-favicon-updated', (_e, icons) => { t.favicon = icons.find(i => /^(https?:|data:image\/)/i.test(i)); pushState(); });
+  w.on('did-navigate', (_e, u) => { if (originOf(u) !== originOf(t.url)) t.favicon = undefined; t.url = u; t.secrets = false; pushState(); });
   w.on('did-navigate-in-page', (_e, u) => { t.url = u; pushState(); });
   w.on('dom-ready', () => { if (t.cursor?.visible) w.executeJavaScript(cursorScript(t.cursor.x, t.cursor.y, 'move'), true).catch(() => {}); });
   w.on('did-start-loading', () => { t.loading = true; pushState(); });
@@ -602,10 +617,12 @@ app.whenReady().then(() => {
       case 'forward': return w?.navigationHistory.goForward();
       case 'reload': return w?.reload();
       case 'engine': return setEngine(arg);
+      case 'enginemenu': return Menu.buildFromTemplate(Object.entries(ENGINES).map(([id, e]) => ({ label: e.name, type: 'radio', checked: id === engine, click: () => setEngine(id) }))).popup({ window: win, x: arg.x, y: arg.y });
       case 'bw': return bitwardenFlow();
       case 'bookmark': return toggleBookmark();
       case 'bm': return bookmarkOp(arg);
       case 'cycle': return cycleTab(arg);
+      case 'movetab': return moveTab(arg.id, arg.index);
       case 'reopen': return reopenTab();
       case 'act': return setAct(arg);
       case 'find': return findText(arg.text, arg);

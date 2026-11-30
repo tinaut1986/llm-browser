@@ -6,6 +6,9 @@
   #tabs { display: flex; gap: 2px; padding: 6px 6px 0; height: 38px; align-items: flex-end; overflow: hidden; }
   .tab { display: flex; align-items: center; gap: 6px; max-width: 200px; min-width: 60px; flex: 1 1 160px; height: 30px; padding: 0 8px; background: #2a2c33; border-radius: 8px 8px 0 0; cursor: default; }
   .tab.active { background: #3a3d46; }
+  #tabs { position: relative; }
+  #tabmark { display: none; position: absolute; width: 3px; border-radius: 2px; background: #6ea8fe; pointer-events: none; }
+  .tab img { width: 16px; height: 16px; flex: none; border-radius: 3px; }
   .tab span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .tab button { all: unset; cursor: pointer; padding: 0 4px; border-radius: 4px; opacity: .7; }
   .tab button:hover { background: #555; opacity: 1; }
@@ -16,8 +19,11 @@
   #bar button:disabled { opacity: .3; cursor: default; }
   #url { flex: 1; height: 30px; padding: 0 12px; border-radius: 15px; border: 0; background: #1e1f24; color: inherit; font: inherit; user-select: text; outline: none; }
   #url:focus { box-shadow: 0 0 0 2px #6ea8ff; }
-  #engine { height: 30px; padding: 0 6px; border-radius: 6px; border: 0; background: #1e1f24; color: inherit; font: inherit; cursor: pointer; }
-  #act { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px; cursor: pointer; background: #2d5a3a; }
+  #bar #engine { display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; border-radius: 6px; background: #1e1f24; }
+  #bar #engine:hover { background: #555; }
+  #engine img { width: 16px; height: 16px; border-radius: 3px; }
+  #engine b { font-size: 13px; }
+  #act { display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 6px; cursor: pointer; background: #2d5a3a; }
   #act.off { background: #5a2d2d; }
   #site { cursor: grab; padding: 4px 4px; font-size: 14px; }
   #bmbar { display: flex; align-items: center; gap: 2px; height: 30px; padding: 0 6px; background: #2f3138; overflow: hidden; white-space: nowrap; }
@@ -49,8 +55,8 @@
   <input id="url" spellcheck="false" data-i18n-placeholder="Search or type an address">
   <button id="star">☆</button>
   <button id="bw" data-i18n-title="Fill in from Bitwarden (Ctrl+Shift+L)">🔑</button>
-  <select id="engine" data-i18n-title="Default search engine (new tabs and searches from the bar)"></select>
-  <div id="act" data-i18n-title="Let the model click, type and navigate (when off, it can only read)"></div>
+  <button id="engine"></button>
+  <div id="act"></div>
 </div>
 <div id="bmbar" class="hidden"></div>
 <div id="find">
@@ -71,7 +77,8 @@
   $('reload').onclick = () => api.cmd('reload');
   $('bw').onclick = () => api.cmd('bw');
   $('star').onclick = () => api.cmd('bookmark');
-  $('engine').onchange = () => { api.cmd('engine', $('engine').value); $('engine').blur(); };
+  // The engine picker shows only the selected engine's logo; the list is a native menu so it is not clipped by this bar.
+  $('engine').onclick = () => { const r = $('engine').getBoundingClientRect(); api.cmd('enginemenu', { x: Math.round(r.left), y: Math.round(r.bottom) }); };
   $('act').onclick = () => api.cmd('act', !st.act);
   $('url').addEventListener('keydown', e => {
     if (e.key === 'Enter') { api.cmd('nav', $('url').value); $('url').blur(); }
@@ -182,13 +189,55 @@
     e.dataTransfer.setData('application/x-llmb-title', a.title);
   });
 
+  // ---- Reordering tabs by dragging ----
+  // One marker drawn on the boundary between two tabs shows where the dragged tab will land.
+  const tabStrip = $('tabs');
+  const TAB_MIME = 'application/x-llmb-tab';
+  let draggingTab = false, dragId = null, marker = null;
+  const isTabDrag = e => e.dataTransfer.types.includes(TAB_MIME);
+  const hideMarker = () => { if (marker) marker.style.display = 'none'; };
+  // Insertion index (before removal): the number of tabs whose middle is left of the pointer, so gaps and the empty area work too.
+  function tabDropIndex(e) {
+    const els = [...tabStrip.querySelectorAll('.tab')];
+    const index = els.filter(el => { const r = el.getBoundingClientRect(); return e.clientX >= r.left + r.width / 2; }).length;
+    return { index, els };
+  }
+  function showMarker({ index, els }) {
+    const from = els.findIndex(el => el.dataset.id === String(dragId));
+    if (!els.length || index === from || index === from + 1) return hideMarker(); // would not move
+    if (!marker || !marker.isConnected) { marker = document.createElement('div'); marker.id = 'tabmark'; tabStrip.append(marker); }
+    const base = tabStrip.getBoundingClientRect(), first = els[0].getBoundingClientRect(), last = els[els.length - 1].getBoundingClientRect();
+    const x = index <= 0 ? first.left : index >= els.length ? last.right : (els[index - 1].getBoundingClientRect().right + els[index].getBoundingClientRect().left) / 2;
+    marker.style.cssText = `display:block;left:${Math.round(x - base.left - 1)}px;top:${Math.round(first.top - base.top)}px;height:${Math.round(first.height)}px`;
+  }
+  // Cancelling dragenter/dragover everywhere keeps the "not allowed" cursor from flashing between elements.
+  document.addEventListener('dragenter', e => { if (isTabDrag(e)) e.preventDefault(); });
+  document.addEventListener('dragover', e => {
+    if (!isTabDrag(e)) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+    if (tabStrip.contains(e.target)) showMarker(tabDropIndex(e)); else hideMarker();
+  });
+  document.addEventListener('drop', e => {
+    if (!isTabDrag(e)) return;
+    e.preventDefault();
+    hideMarker();
+    if (!tabStrip.contains(e.target)) return;
+    const id = e.dataTransfer.getData(TAB_MIME);
+    api.cmd('movetab', { id: isNaN(+id) ? id : +id, index: tabDropIndex(e).index });
+  });
+  tabStrip.addEventListener('dragend', () => { hideMarker(); draggingTab = false; dragId = null; render(); });
+
   function render() {
+    if (draggingTab) return;
     const tabs = $('tabs'); tabs.textContent = '';
     for (const t of st.tabs) {
       const d = document.createElement('div'); d.className = 'tab' + (t.active ? ' active' : '');
       d.onclick = () => api.cmd('select', t.id);
+      d.draggable = true; d.dataset.id = t.id;
+      d.ondragstart = e => { draggingTab = true; dragId = t.id; e.dataTransfer.setData(TAB_MIME, String(t.id)); e.dataTransfer.effectAllowed = 'move'; };
       d.onmousedown = e => { if (e.button === 1) e.preventDefault(); };
       d.onauxclick = e => { if (e.button === 1) { e.preventDefault(); api.cmd('close', t.id); } };
+      if (t.favicon) { const i = document.createElement('img'); i.src = t.favicon; i.draggable = false; i.onerror = () => i.remove(); d.append(i); }
       const s = document.createElement('span'); s.textContent = (t.loading ? '… ' : '') + t.title; d.append(s);
       const x = document.createElement('button'); x.textContent = '✕'; x.onclick = e => { e.stopPropagation(); api.cmd('close', t.id); }; d.append(x);
       tabs.append(d);
@@ -200,11 +249,17 @@
     $('star').textContent = st.bookmarked ? '★' : '☆';
     $('star').title = (st.bookmarked ? t('Remove from bookmarks') : t('Add to bookmarks')) + ' (Ctrl+D)';
     $('back').disabled = !st.canBack; $('fwd').disabled = !st.canForward;
-    const eng = $('engine');
-    if (eng.options.length !== (st.engines || []).length) for (const e of st.engines || []) eng.add(new Option(e.name, e.id));
-    eng.value = st.engine;
+    const eng = $('engine'), cur = (st.engines || []).find(e => e.id === st.engine);
+    if (cur && eng.dataset.id !== cur.id) {
+      eng.dataset.id = cur.id; eng.textContent = '';
+      const img = document.createElement('img'); img.alt = ''; img.draggable = false; img.src = cur.home + '/favicon.ico';
+      img.onerror = () => { const b = document.createElement('b'); b.textContent = cur.name[0]; img.replaceWith(b); }; // no icon: initial letter
+      eng.append(img);
+      eng.title = t('Default search engine (new tabs and searches from the bar)') + ': ' + cur.name;
+    }
     $('act').className = st.act ? '' : 'off';
-    $('act').textContent = st.act ? '🤖 ' + t('Model: can act') : '👁 ' + t('Model: read only');
+    $('act').textContent = st.act ? '🤖' : '👁';
+    $('act').title = (st.act ? t('Model: can act') : t('Model: read only')) + ' — ' + t('Let the model click, type and navigate (when off, it can only read)');
   }
   api.onState(s => { st = s; render(); });
   api.cmd('ready');
