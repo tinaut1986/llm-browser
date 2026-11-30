@@ -254,7 +254,7 @@ function pushState() {
     bookmarks: settings.bookmarks,
     bookmarksBar: barShown(),
     engine,
-    engines: Object.entries(ENGINES).map(([id, e]) => ({ id, name: e.name })),
+    engines: Object.entries(ENGINES).map(([id, e]) => ({ id, name: e.name, home: e.home })),
     canBack: !!t && t.view.webContents.navigationHistory.canGoBack(),
     canForward: !!t && t.view.webContents.navigationHistory.canGoForward(),
   });
@@ -617,6 +617,7 @@ app.whenReady().then(() => {
       case 'forward': return w?.navigationHistory.goForward();
       case 'reload': return w?.reload();
       case 'engine': return setEngine(arg);
+      case 'enginemenu': return Menu.buildFromTemplate(Object.entries(ENGINES).map(([id, e]) => ({ label: e.name, type: 'radio', checked: id === engine, click: () => setEngine(id) }))).popup({ window: win, x: arg.x, y: arg.y });
       case 'bw': return bitwardenFlow();
       case 'bookmark': return toggleBookmark();
       case 'bm': return bookmarkOp(arg);
