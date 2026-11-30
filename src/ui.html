@@ -6,6 +6,9 @@
   #tabs { display: flex; gap: 2px; padding: 6px 6px 0; height: 38px; align-items: flex-end; overflow: hidden; }
   .tab { display: flex; align-items: center; gap: 6px; max-width: 200px; min-width: 60px; flex: 1 1 160px; height: 30px; padding: 0 8px; background: #2a2c33; border-radius: 8px 8px 0 0; cursor: default; }
   .tab.active { background: #3a3d46; }
+  #tabs { position: relative; }
+  #tabmark { display: none; position: absolute; width: 3px; border-radius: 2px; background: #6ea8fe; pointer-events: none; }
+  .tab img { width: 16px; height: 16px; flex: none; border-radius: 3px; }
   .tab span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .tab button { all: unset; cursor: pointer; padding: 0 4px; border-radius: 4px; opacity: .7; }
   .tab button:hover { background: #555; opacity: 1; }
@@ -182,13 +185,55 @@
     e.dataTransfer.setData('application/x-llmb-title', a.title);
   });
 
+  // ---- Reordering tabs by dragging ----
+  // One marker drawn on the boundary between two tabs shows where the dragged tab will land.
+  const tabStrip = $('tabs');
+  const TAB_MIME = 'application/x-llmb-tab';
+  let draggingTab = false, dragId = null, marker = null;
+  const isTabDrag = e => e.dataTransfer.types.includes(TAB_MIME);
+  const hideMarker = () => { if (marker) marker.style.display = 'none'; };
+  // Insertion index (before removal): the number of tabs whose middle is left of the pointer, so gaps and the empty area work too.
+  function tabDropIndex(e) {
+    const els = [...tabStrip.querySelectorAll('.tab')];
+    const index = els.filter(el => { const r = el.getBoundingClientRect(); return e.clientX >= r.left + r.width / 2; }).length;
+    return { index, els };
+  }
+  function showMarker({ index, els }) {
+    const from = els.findIndex(el => el.dataset.id === String(dragId));
+    if (!els.length || index === from || index === from + 1) return hideMarker(); // would not move
+    if (!marker || !marker.isConnected) { marker = document.createElement('div'); marker.id = 'tabmark'; tabStrip.append(marker); }
+    const base = tabStrip.getBoundingClientRect(), first = els[0].getBoundingClientRect(), last = els[els.length - 1].getBoundingClientRect();
+    const x = index <= 0 ? first.left : index >= els.length ? last.right : (els[index - 1].getBoundingClientRect().right + els[index].getBoundingClientRect().left) / 2;
+    marker.style.cssText = `display:block;left:${Math.round(x - base.left - 1)}px;top:${Math.round(first.top - base.top)}px;height:${Math.round(first.height)}px`;
+  }
+  // Cancelling dragenter/dragover everywhere keeps the "not allowed" cursor from flashing between elements.
+  document.addEventListener('dragenter', e => { if (isTabDrag(e)) e.preventDefault(); });
+  document.addEventListener('dragover', e => {
+    if (!isTabDrag(e)) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+    if (tabStrip.contains(e.target)) showMarker(tabDropIndex(e)); else hideMarker();
+  });
+  document.addEventListener('drop', e => {
+    if (!isTabDrag(e)) return;
+    e.preventDefault();
+    hideMarker();
+    if (!tabStrip.contains(e.target)) return;
+    const id = e.dataTransfer.getData(TAB_MIME);
+    api.cmd('movetab', { id: isNaN(+id) ? id : +id, index: tabDropIndex(e).index });
+  });
+  tabStrip.addEventListener('dragend', () => { hideMarker(); draggingTab = false; dragId = null; render(); });
+
   function render() {
+    if (draggingTab) return;
     const tabs = $('tabs'); tabs.textContent = '';
     for (const t of st.tabs) {
       const d = document.createElement('div'); d.className = 'tab' + (t.active ? ' active' : '');
       d.onclick = () => api.cmd('select', t.id);
+      d.draggable = true; d.dataset.id = t.id;
+      d.ondragstart = e => { draggingTab = true; dragId = t.id; e.dataTransfer.setData(TAB_MIME, String(t.id)); e.dataTransfer.effectAllowed = 'move'; };
       d.onmousedown = e => { if (e.button === 1) e.preventDefault(); };
       d.onauxclick = e => { if (e.button === 1) { e.preventDefault(); api.cmd('close', t.id); } };
+      if (t.favicon) { const i = document.createElement('img'); i.src = t.favicon; i.draggable = false; i.onerror = () => i.remove(); d.append(i); }
       const s = document.createElement('span'); s.textContent = (t.loading ? '… ' : '') + t.title; d.append(s);
       const x = document.createElement('button'); x.textContent = '✕'; x.onclick = e => { e.stopPropagation(); api.cmd('close', t.id); }; d.append(x);
       tabs.append(d);
