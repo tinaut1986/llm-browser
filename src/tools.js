@@ -1,4 +1,6 @@
 // Implementación de las herramientas sobre las pestañas de Electron.
+const fs = require('fs');
+const path = require('path');
 const snapshotScript = require('./snapshot');
 const cursorScript = require('./cursor');
 
@@ -15,6 +17,21 @@ function normalizeUrl(u, searchUrl, anyScheme = false) {
   }
   if (/^(localhost|[\w-]+(\.[\w-]+)+)(:\d+)?(\/|$)/i.test(u)) return (/^localhost|^\d/.test(u) ? 'http://' : 'https://') + u;
   return searchUrl(u);
+}
+
+// upload_file solo admite imágenes, y se decide por el contenido: la extensión no basta.
+const IMAGE_MAGIC = /^(\x89PNG\r\n|\xff\xd8\xff|GIF8[79]a|RIFF[\s\S]{4}WEBP|BM|[\s\S]{4}ftypavi[fs])/;
+const SVG_START = /^(\xef\xbb\xbf)?\s*(<\?xml[\s\S]*?\?>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE svg[^>]*>\s*)?<svg[\s>]/i;
+
+function checkImage(file) {
+  if (!path.isAbsolute(file)) throw new Error('La ruta debe ser absoluta: ' + file);
+  if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error('No existe el archivo: ' + file);
+  const head = Buffer.alloc(1024);
+  const fd = fs.openSync(file, 'r');
+  let n;
+  try { n = fs.readSync(fd, head, 0, head.length, 0); } finally { fs.closeSync(fd); }
+  const text = head.toString('latin1', 0, n);
+  if (!IMAGE_MAGIC.test(text) && !SVG_START.test(text)) throw new Error('Solo se pueden subir imágenes (PNG, JPEG, GIF, WebP, BMP, AVIF o SVG): ' + file);
 }
 
 // ctx: { tabs(), active(), newTab(url), closeTab(id), select(id), isActEnabled(), searchUrl(query) }
@@ -213,6 +230,58 @@ module.exports = function makeTools(ctx) {
       await sleep(150);
       return { text: `rueda en (${x},${y}) dy=${dy} dx=${dx}` };
     },
+    // El diálogo de archivos es del sistema y el modelo no lo ve: se intercepta (CDP) y los archivos se
+    // asignan al input que lo abrió, aunque esté oculto tras un botón. `site` obliga a declarar el
+    // destino, para que quede a la vista en la petición de permiso del cliente MCP.
+    async upload_file({ paths, site, ref, x, y, drop }) {
+      if (!paths?.length) throw new Error('Indica al menos un archivo en paths');
+      paths.forEach(checkImage);
+      const w = wc(), d = w.debugger;
+      const host = u => { try { return new URL(u.includes('://') ? u : 'https://' + u).host.toLowerCase(); } catch { return ''; } };
+      const checkSite = () => {
+        const url = w.getURL(), actual = host(url);
+        if (!/^https?:/i.test(url) || host(String(site || '')) !== actual) throw new Error(`site no coincide con la página activa (${actual || url}); no se ha subido nada`);
+      };
+      checkSite();
+      if (ref !== undefined) ({ x, y } = await refCenter(ref));
+      const target = x !== undefined && y !== undefined;
+      if (drop && !target) throw new Error('Para soltar (drop) indica ref o x,y');
+
+      let attached = false;
+      if (!d.isAttached()) { d.attach('1.3'); attached = true; }
+      const send = (m, p) => d.sendCommand(m, p);
+      let onMsg;
+      try {
+        if (drop) {
+          const data = { items: [], files: paths, dragOperationsMask: 1 };
+          await moveTo(x, y);
+          for (const type of ['dragEnter', 'dragOver', 'drop']) await send('Input.dispatchDragEvent', { type, x, y, data });
+        } else if (target) {
+          await send('Page.enable');
+          await send('Page.setInterceptFileChooserDialog', { enabled: true });
+          const opened = new Promise(resolve => {
+            onMsg = (_e, method, params) => { if (method === 'Page.fileChooserOpened') resolve(params); };
+            d.on('message', onMsg);
+          });
+          await click(x, y);
+          const chooser = await Promise.race([opened, sleep(3000)]);
+          if (!chooser) throw new Error('El clic no abrió ningún selector de archivos. Prueba con otro elemento o, si es una zona para soltar, con drop: true.');
+          if (paths.length > 1 && chooser.mode !== 'selectMultiple') throw new Error('Este campo solo admite un archivo');
+          checkSite();
+          await send('DOM.setFileInputFiles', { files: paths, backendNodeId: chooser.backendNodeId });
+        } else {
+          const { result } = await send('Runtime.evaluate', { expression: `(() => { const l = document.querySelectorAll('input[type=file]'); return l.length === 1 ? l[0] : null; })()` });
+          if (!result.objectId) throw new Error('No hay un único campo de archivo en la página; indica ref o x,y del botón de adjuntar');
+          await send('DOM.setFileInputFiles', { files: paths, objectId: result.objectId });
+        }
+      } finally {
+        if (onMsg) d.removeListener('message', onMsg);
+        if (target && !drop) await send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
+        if (attached) try { d.detach(); } catch {}
+      }
+      await waitLoad(w, 3000);
+      return { text: `${drop ? 'soltado' : 'adjuntado'}: ${paths.map(p => path.basename(p)).join(', ')} en ${host(w.getURL())}` };
+    },
     async scroll({ dy = 600, dx = 0, ref }) {
       const r = await evalIn(`(() => {
         const el = ${ref !== undefined ? `(window.__llmRefs || [])[${Number(ref)}]` : 'null'};
@@ -245,9 +314,9 @@ module.exports = function makeTools(ctx) {
     },
   };
 
-  const ACTIONS = new Set(['navigate', 'back', 'forward', 'reload', 'new_tab', 'close_tab', 'click', 'mouse_move', 'drag', 'wheel', 'type', 'press_key', 'scroll', 'select_option', 'evaluate', 'keep_active']);
+  const ACTIONS = new Set(['navigate', 'back', 'forward', 'reload', 'new_tab', 'close_tab', 'click', 'mouse_move', 'drag', 'wheel', 'type', 'press_key', 'scroll', 'select_option', 'upload_file', 'evaluate', 'keep_active']);
   // Acciones de ratón/teclado que Chromium retiene (o pierde) si da la página por oculta.
-  const INPUT = new Set(['click', 'mouse_move', 'drag', 'wheel', 'type', 'press_key']);
+  const INPUT = new Set(['click', 'mouse_move', 'drag', 'wheel', 'type', 'press_key', 'upload_file']);
   const HIDDEN_HINT = '\n\nAviso: la página está oculta (ventana tapada o minimizada); los eventos de ratón y teclado pueden retenerse o perderse. Si la acción no ha surtido efecto, llama a keep_active (reinicia el navegador conservando las pestañas) o pide al usuario que deje la ventana visible.';
   const isHidden = async () => !ctx.keepActive?.() && await evalIn('document.visibilityState').then(v => v === 'hidden', () => false);
 
