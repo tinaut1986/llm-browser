@@ -72,3 +72,26 @@ test('keep_active is an action and reaches main', async () => {
   assert.deepStrictEqual(seen, [true, false]);
   await assert.rejects(makeTools({ ...ctx, isActEnabled: () => false })('keep_active', {}), /desactivado/);
 });
+test('upload_file only takes images and checks the destination site', async () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llmb-'));
+  const png = path.join(dir, 'a.png'), fake = path.join(dir, 'secret.png');
+  fs.writeFileSync(png, Buffer.from('89504e470d0a1a0a', 'hex'));
+  fs.writeFileSync(fake, 'PRIVATE KEY');
+  const sent = [];
+  const { ctx, tab } = makeCtx();
+  Object.assign(tab.view.webContents, {
+    getURL: () => 'https://wiki.example.com/edit',
+    debugger: { isAttached: () => false, attach: () => {}, detach: () => {}, sendCommand: async (m, p) => { sent.push([m, p]); return { result: { objectId: 'o1' } }; } },
+  });
+  const call = makeTools({ ...ctx, keepActive: () => true });
+  const upload = a => call('upload_file', { paths: [png], site: 'wiki.example.com', ...a });
+  await assert.rejects(upload({ paths: [fake] }), /Solo se pueden subir/);
+  await assert.rejects(upload({ paths: ['a.png'] }), /absoluta/);
+  await assert.rejects(upload({ site: 'evil.com' }), /no coincide/);
+  assert.strictEqual(sent.length, 0);
+  assert.match((await upload()).text, /adjuntado: a\.png/);
+  assert.deepStrictEqual(sent.at(-1), ['DOM.setFileInputFiles', { files: [png], objectId: 'o1' }]);
+  await assert.rejects(makeTools({ ...ctx, isActEnabled: () => false })('upload_file', {}), /desactivado/);
+  fs.rmSync(dir, { recursive: true });
+});

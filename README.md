@@ -9,7 +9,8 @@ Navegador Electron (Windows/Linux/macOS) que un LLM puede ver y controlar vía M
 
 ## Herramientas
 Lectura: `read_page` (texto + `[ref]` interactivos), `get_text`, `screenshot`, `tabs`, `console_logs`, `select_tab`.
-Acciones: `navigate`, `back`, `forward`, `reload`, `new_tab`, `close_tab`, `click`, `mouse_move`, `drag`, `wheel`, `type`, `press_key`, `scroll`, `select_option`, `evaluate`, `keep_active`.
+Acciones: `navigate`, `back`, `forward`, `reload`, `new_tab`, `close_tab`, `click`, `mouse_move`, `drag`, `wheel`, `type`, `press_key`, `scroll`, `select_option`, `upload_file`, `evaluate`, `keep_active`.
+`upload_file` adjunta imágenes del disco (también en campos ocultos tras un botón, o soltándolas en una zona con `drop`) sin abrir el diálogo de archivos. Solo admite imágenes (comprueba el contenido) y exige indicar el dominio de destino. No pide confirmación en el navegador: el permiso lo gestiona el cliente MCP.
 Los `ref` solo valen hasta la siguiente llamada a `read_page`.
 El modelo solo puede navegar a `http`, `https` y `about:` (no `file:`, `data:`, `javascript:`); la barra de URL del usuario no tiene esa limitación y funciona también en modo solo lectura.
 El ratón del modelo es virtual: se ve como un círculo rojo en la página (se desvanece a los 6 s sin uso). `click`, `mouse_move`, `drag` y `wheel` lo mueven y generan eventos de ratón reales; las coordenadas son píxeles de la captura. `drag` también completa el drag & drop HTML5 nativo (reordenar listas o canales), que en Windows se quedaba colgado.
