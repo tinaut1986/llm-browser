@@ -57,6 +57,11 @@ module.exports = function menuTemplate(h) {
       ] },
       { label: t('Check for updates now'), click: h.checkUpdates },
       { type: 'separator' },
+      { label: t('User agent'), submenu: [
+        { label: t('LLM Browser (shows llm-browser and Electron)'), type: 'radio', checked: h.userAgent() === 'browser', click: () => h.setUserAgent('browser') },
+        { label: t('Chrome (for sites that reject Electron)'), type: 'radio', checked: h.userAgent() === 'chrome', click: () => h.setUserAgent('chrome') },
+        { label: t('Custom…'), type: 'radio', checked: h.userAgent() === 'custom', click: () => h.setUserAgent('custom') },
+      ] },
       { label: t('Keep active even when the window is covered (restarts)'), type: 'checkbox', checked: h.keepActive(), click: i => h.setKeepActive(i.checked) },
     ] },
     { label: t('Help'), submenu: [
