@@ -306,6 +306,11 @@ module.exports = function makeTools(ctx) {
       if (!ctx.setKeepActive) throw new Error('No disponible');
       return { text: ctx.setKeepActive(enabled !== false) };
     },
+    // Sin mode solo informa; con mode lo cambia (y entonces cuenta como acción).
+    async user_agent({ mode, value }) {
+      if (!ctx.userAgent) throw new Error('No disponible');
+      return { text: ctx.userAgent(mode, value) };
+    },
     async evaluate({ code }) {
       // Tras rellenar una contraseña con Bitwarden la página tiene secretos en el DOM: el modelo no puede ejecutar JS hasta la siguiente navegación.
       if (ctx.active()?.secrets) throw new Error('evaluate está bloqueado en esta pestaña: se han rellenado credenciales. Vuelve a estar disponible tras la siguiente navegación.');
@@ -323,7 +328,8 @@ module.exports = function makeTools(ctx) {
   // opts.user: la acción la inicia el usuario (barra de URL), no el modelo: no depende del interruptor ni de la lista de esquemas.
   return async function call(name, args, opts = {}) {
     if (!tools[name]) throw new Error('Herramienta desconocida: ' + name);
-    if (!opts.user && ACTIONS.has(name) && !ctx.isActEnabled()) {
+    const isAction = ACTIONS.has(name) || (name === 'user_agent' && args?.mode != null);
+    if (!opts.user && isAction && !ctx.isActEnabled()) {
       throw new Error('El usuario ha desactivado las acciones del modelo (interruptor en la barra del navegador). Solo puedes leer.');
     }
     const hidden = !opts.user && INPUT.has(name) && await isHidden();
