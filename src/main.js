@@ -13,6 +13,7 @@ const startUpdater = require('./updater');
 const menuTemplate = require('./menu');
 const Bookmarks = require('./bookmarks');
 const I18n = require('./i18n');
+const UA = require('./useragent');
 
 const TOP = 84; // alto de la barra de UI
 const CONFIG_DIR = path.join(os.homedir(), '.llm-browser');
@@ -94,6 +95,47 @@ function setEngine(id) {
 }
 
 const activeTab = () => tabs.find(t => t.id === activeId);
+
+// ---- User agent de las páginas (Ajustes -> Agente de usuario, o la herramienta user_agent) ----
+let baseUA = ''; // el de Electron sin tocar; se lee al arrancar, antes de aplicar el ajuste
+const uaMode = () => (UA.MODES.includes(settings.userAgent) ? settings.userAgent : 'browser');
+const currentUA = () => UA.resolve(uaMode(), settings.customUserAgent, baseUA);
+// Lo toman las pestañas nuevas (sesión) y las abiertas en su siguiente carga.
+function applyUserAgent() {
+  const ua = currentUA();
+  session.fromPartition(PARTITION).setUserAgent(ua);
+  for (const t of tabs) t.view.webContents.setUserAgent(ua);
+}
+function setUserAgent(mode, value) {
+  const next = UA.normalize(mode, value);
+  settings.userAgent = next.mode;
+  if (next.custom) settings.customUserAgent = next.custom;
+  saveSettings();
+  applyUserAgent();
+  refreshMenu();
+}
+// Herramienta user_agent: sin mode informa; con mode lo cambia y avisa de que hay que recargar.
+function userAgentTool(mode, value) {
+  if (mode != null) setUserAgent(mode, value);
+  const head = mode != null ? 'User agent cambiado. Recarga las páginas abiertas para que lo usen (las nuevas ya lo usan).\n' : '';
+  return `${head}Modo: ${uaMode()} (browser = el de LLM Browser, chrome = sin llm-browser/Electron, custom = texto propio)\nUser agent: ${currentUA()}`;
+}
+function askCustomUserAgent() {
+  const d = new BrowserWindow({ parent: win, modal: true, width: 560, height: 200, resizable: false, minimizable: false, title: tr('Custom user agent'), backgroundColor: '#1e1f24',
+    webPreferences: { preload: path.join(__dirname, 'ua-preload.js'), contextIsolation: true, sandbox: true } });
+  d.removeMenu();
+  d.loadFile(path.join(__dirname, 'ua-prompt.html'));
+  const onInit = e => { e.returnValue = settings.customUserAgent || currentUA(); };
+  const onSave = (_e, text) => {
+    try { setUserAgent('custom', text); d.close(); }
+    catch (err) { d.webContents.send('ua-error', err.message); }
+  };
+  const onCancel = () => d.close();
+  ipcMain.on('ua-init', onInit);
+  ipcMain.on('ua-save', onSave);
+  ipcMain.on('ua-cancel', onCancel);
+  d.on('closed', () => { ipcMain.removeListener('ua-init', onInit); ipcMain.removeListener('ua-save', onSave); ipcMain.removeListener('ua-cancel', onCancel); refreshMenu(); });
+}
 
 // ---- Bookmarks: tree in settings.bookmarks, bar under the address bar, manager window ----
 settings.bookmarks = Bookmarks.normalize(settings.bookmarks);
@@ -508,6 +550,8 @@ function refreshMenu() {
     checkUpdates: checkUpdatesNow,
     keepActive: () => !!settings.keepActive,
     setKeepActive,
+    userAgent: uaMode,
+    setUserAgent: mode => (mode === 'custom' ? askCustomUserAgent() : setUserAgent(mode)),
     about: () => dialog.showMessageBox(win, { type: 'info', title: 'LLM Browser', message: 'LLM Browser ' + app.getVersion(), detail: tr('A browser that an LLM can see and control through MCP.') + '\nhttps://github.com/tinaut1986/llm-browser', buttons: [tr('OK')] }),
     openProject: () => shell.openExternal('https://github.com/tinaut1986/llm-browser'),
     openConfig: () => { fs.mkdirSync(CONFIG_DIR, { recursive: true }); shell.openPath(CONFIG_DIR); },
@@ -556,6 +600,7 @@ const call = makeTools({
   isActEnabled: () => actEnabled,
   keepActive: () => !!settings.keepActive,
   setKeepActive,
+  userAgent: userAgentTool,
   searchUrl: q => ENGINES[engine].search.replace('%s', encodeURIComponent(q)),
 });
 
@@ -596,6 +641,8 @@ function writeMcpSnippet() {
 app.whenReady().then(() => {
   if (!gotLock) return;
   applyLanguage();
+  baseUA = session.fromPartition(PARTITION).getUserAgent();
+  applyUserAgent();
   // Las ventanas de la interfaz (barra, marcadores, Bitwarden, actualizador) piden sus textos al cargar.
   ipcMain.on('i18n', e => { e.returnValue = { lang, dict: I18n.dict(lang) }; });
   win = new BrowserWindow({ width: 1280, height: 860, title: 'LLM Browser', backgroundColor: '#1e1f24', icon: path.join(__dirname, '..', 'build', 'icon.png') });
